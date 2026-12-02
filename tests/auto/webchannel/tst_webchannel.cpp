@@ -797,6 +797,173 @@ void TestWebChannel::testClassInfoPlanStaysWhenTheLastClientGoes()
     QVERIFY(!publisher->classInfoPlans.contains(metaObject));
 }
 
+/**
+ * @scenario A metaobject that the program frees takes its signal arguments with it
+ * @given Object with a runtime-built metaobject, published to a client
+ * @when  The object is destroyed
+ * @then  The signal handler holds no argument types for that metaobject
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_lastObjectOfClassGoes_entryIsRemoved_issue20354()
+{
+    // GIVEN: A published object whose metaobject is freed with the object.
+    QWebChannel channel;
+    QMetaObjectPublisher *publisher = channel.d_func()->publisher;
+    channel.connectTo(m_dummyTransport);
+    auto object = std::make_unique<DynamicMetaObjectObject>();
+    // Only a key of the map after the object is gone.
+    const QMetaObject *metaObject = object->builtMetaObject();
+    channel.registerObject("dynamic", object.get());
+    publisher->initializeClient(m_dummyTransport);
+    const auto *signalHandler = publisher->signalHandlerFor(object.get());
+    QVERIFY(signalHandler->m_signalArgumentTypes.contains(metaObject));
+
+    // WHEN: The object goes, and with it the last user of the metaobject.
+    object.reset();
+
+    // THEN: No argument types of the freed metaobject are left.
+    QVERIFY(!signalHandler->m_signalArgumentTypes.contains(metaObject));
+}
+
+/**
+ * @scenario Signal arguments stay while an object of the class is published
+ * @given Two published objects of the same class
+ * @when  One of them is deregistered
+ * @then  The signal handler keeps the argument types of that class
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_otherObjectOfClassStays_entryStays_issue20354()
+{
+    // GIVEN: Two published objects that share one metaobject.
+    QWebChannel channel;
+    QMetaObjectPublisher *publisher = channel.d_func()->publisher;
+    channel.connectTo(m_dummyTransport);
+    TestObject first;
+    TestObject second;
+    channel.registerObject("first", &first);
+    channel.registerObject("second", &second);
+    publisher->initializeClient(m_dummyTransport);
+    const auto *signalHandler = publisher->signalHandlerFor(&first);
+    const QMetaObject *metaObject = first.metaObject();
+
+    // WHEN: Only one of the two objects goes.
+    channel.deregisterObject(&first);
+
+    // THEN: The other object still dispatches with the argument types.
+    QVERIFY(signalHandler->m_signalArgumentTypes.contains(metaObject));
+}
+
+/**
+ * The signal handler of a channel and an object it can connect to, for the
+ * tests that drive the handler directly.
+ */
+struct TestWebChannel::SignalHandlerFixture
+{
+    QWebChannel channel;
+    TestObject object;
+    SignalHandler<QMetaObjectPublisher> *handler =
+            channel.d_func()->publisher->signalHandlerFor(&object);
+    const QMetaObject *metaObject = object.metaObject();
+    const int sig1 = metaObject->indexOfMethod("sig1()");
+};
+
+/**
+ * @scenario Disconnecting the last signal releases the argument types
+ * @given Object of a class connected to one signal, and no other object
+ * @when  That signal is disconnected
+ * @then  The signal handler holds no argument types for its metaobject
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_lastSignalDisconnected_entryIsRemoved_issue20354()
+{
+    // GIVEN: The only connection of the only object of its class.
+    SignalHandlerFixture fixture;
+    fixture.handler->connectTo(&fixture.object, fixture.sig1);
+    QVERIFY(fixture.handler->m_signalArgumentTypes.contains(
+            fixture.metaObject));
+
+    // WHEN: The last connection to that signal goes.
+    fixture.handler->disconnectFrom(&fixture.object, fixture.sig1);
+
+    // THEN: Nothing keeps the argument types of the class any more.
+    QVERIFY(!fixture.handler->m_signalArgumentTypes.contains(
+            fixture.metaObject));
+}
+
+/**
+ * @scenario Disconnecting one of two signals keeps the argument types
+ * @given Object connected to two signals
+ * @when  One of the two signals is disconnected
+ * @then  The signal handler keeps the argument types of its metaobject
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_otherSignalStaysConnected_entryStays_issue20354()
+{
+    // GIVEN: An object with two connected signals.
+    SignalHandlerFixture fixture;
+    const int keptSignal = fixture.metaObject->indexOfMethod("sig2(QString)");
+    fixture.handler->connectTo(&fixture.object, fixture.sig1);
+    fixture.handler->connectTo(&fixture.object, keptSignal);
+
+    // WHEN: Only one of the two connections goes.
+    fixture.handler->disconnectFrom(&fixture.object, fixture.sig1);
+
+    // THEN: The other signal still dispatches with the argument types.
+    QVERIFY(fixture.handler->m_signalArgumentTypes.contains(
+            fixture.metaObject));
+}
+
+/**
+ * @scenario The argument types of destroyed() outlive every plain QObject
+ * @given A plain QObject, published to a client
+ * @when  The object is destroyed
+ * @then  The signal handler keeps the argument types of QObject
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_lastPlainQObjectGoes_entryStays_issue20354()
+{
+    // GIVEN: The only published object whose metaobject is QObject's.
+    QWebChannel channel;
+    QMetaObjectPublisher *publisher = channel.d_func()->publisher;
+    channel.connectTo(m_dummyTransport);
+    auto object = std::make_unique<QObject>();
+    channel.registerObject("plain", object.get());
+    publisher->initializeClient(m_dummyTransport);
+    const auto *signalHandler = publisher->signalHandlerFor(object.get());
+
+    // WHEN: The object goes, and with it the last user of that metaobject.
+    object.reset();
+
+    // THEN: destroyed() of any later object still finds its argument types.
+    QVERIFY(signalHandler->m_signalArgumentTypes.contains(
+            &QObject::staticMetaObject));
+}
+
+/**
+ * @scenario clear() forgets the objects that used each metaobject
+ * @given An object connected before clear(), another of its class after it
+ * @when  The object connected after clear() disconnects its last signal
+ * @then  The signal handler holds no argument types for their metaobject
+ * @issue 20354
+ */
+void TestWebChannel::signalArgumentTypes_lastUserAfterClearGoes_entryIsRemoved_issue20354()
+{
+    // GIVEN: The fixture's object uses the class before clear(), another
+    // object of the class after it.
+    SignalHandlerFixture fixture;
+    TestObject after;
+    fixture.handler->connectTo(&fixture.object, fixture.sig1);
+    fixture.handler->clear();
+    fixture.handler->connectTo(&after, fixture.sig1);
+
+    // WHEN: The only user since clear() disconnects.
+    fixture.handler->disconnectFrom(&after, fixture.sig1);
+
+    // THEN: The user from before clear() keeps nothing alive.
+    QVERIFY(!fixture.handler->m_signalArgumentTypes.contains(
+            fixture.metaObject));
+}
+
 void TestWebChannel::testInvokeMethodConversion()
 {
     QWebChannel channel;
