@@ -266,6 +266,12 @@ private slots:
     void testClassInfoPlanEndsWithItsObject();
     void testClassInfoPlanSharedByObjectsOfAClass();
     void testClassInfoPlanStaysWhenTheLastClientGoes();
+    void signalArgumentTypes_lastObjectOfClassGoes_entryIsRemoved_issue20354();
+    void signalArgumentTypes_otherObjectOfClassStays_entryStays_issue20354();
+    void signalArgumentTypes_lastSignalDisconnected_entryIsRemoved_issue20354();
+    void signalArgumentTypes_otherSignalStaysConnected_entryStays_issue20354();
+    void signalArgumentTypes_lastPlainQObjectGoes_entryStays_issue20354();
+    void signalArgumentTypes_lastUserAfterClearGoes_entryIsRemoved_issue20354();
     void testInvokeMethodConversion();
     void testFunctionOverloading();
     void methodWithDefaultArguments_fewerArgumentsGiven_usesDeclaredDefaults_issue19968();
@@ -302,6 +308,8 @@ private slots:
     void qtbug62388_wrapObjectMultipleTransports();
 
 private:
+    struct SignalHandlerFixture;
+
     DummyTransport *m_dummyTransport;
 
     int m_lastInt;
