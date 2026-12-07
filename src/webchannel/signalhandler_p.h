@@ -38,6 +38,7 @@ template<class Receiver>
 class SignalHandler : public QObject
 {
     Q_DISABLE_COPY(SignalHandler)
+    friend class TestWebChannel;
 public:
     SignalHandler(Receiver *receiver, QObject *parent = 0);
 
@@ -84,13 +85,34 @@ private:
 
     void setupSignalArgumentTypes(const QMetaObject *metaObject, const QMetaMethod &signal);
 
+    /**
+     * Record that @p object uses the argument types of @p metaObject.
+     */
+    void useMetaObject(const QObject *object, const QMetaObject *metaObject);
+
+    /**
+     * Drop the uses of @p object, and the argument types of each metaobject
+     * that no other object uses any more.
+     */
+    void releaseMetaObjects(const QObject *object);
+
     Receiver *m_receiver;
 
     // maps meta object -> signalIndex -> list of arguments
-    // NOTE: This data is "leaked" on disconnect until deletion of the handler, is this a problem?
     typedef QList<int> ArgumentTypeList;
     typedef QHash<int, ArgumentTypeList> SignalArgumentHash;
     QHash<const QMetaObject *, SignalArgumentHash > m_signalArgumentTypes;
+
+    /*
+     * The users of each entry of m_signalArgumentTypes.
+     *
+     * A metaobject that the program builds at runtime can be freed once its
+     * last object is gone, and a later one can take its address. Its entry
+     * must go with the last object, or the later metaobject would dispatch
+     * with the argument types of the freed one.
+     */
+    QHash<const QObject *, QList<const QMetaObject *>> m_objectMetaObjects;
+    QHash<const QMetaObject *, int> m_metaObjectUsers;
 
     /*
      * Tracks how many connections are active to object signals.
@@ -159,7 +181,36 @@ void SignalHandler<Receiver>::connectTo(const QObject *object, const int signalI
     connectionCounter.first = connection;
     connectionCounter.second = 1;
 
+    useMetaObject(object, metaObject);
     setupSignalArgumentTypes(metaObject, signal);
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::useMetaObject(const QObject *object, const QMetaObject *metaObject)
+{
+    QList<const QMetaObject *> &metaObjects = m_objectMetaObjects[object];
+    if (metaObjects.contains(metaObject)) {
+        return;
+    }
+    metaObjects.append(metaObject);
+    ++m_metaObjectUsers[metaObject];
+}
+
+template<class Receiver>
+void SignalHandler<Receiver>::releaseMetaObjects(const QObject *object)
+{
+    for (const QMetaObject *metaObject : m_objectMetaObjects.take(object)) {
+        const auto users = m_metaObjectUsers.find(metaObject);
+        Q_ASSERT(users != m_metaObjectUsers.end());
+        if (--users.value() > 0) {
+            continue;
+        }
+        m_metaObjectUsers.erase(users);
+        // dispatch() needs the arguments of destroyed() for any object
+        if (metaObject != &QObject::staticMetaObject) {
+            m_signalArgumentTypes.remove(metaObject);
+        }
+    }
 }
 
 template<class Receiver>
@@ -230,6 +281,7 @@ void SignalHandler<Receiver>::disconnectFrom(const QObject *object, const int si
         m_connectionsCounter[object].remove(signalIndex);
         if (m_connectionsCounter[object].isEmpty()) {
             m_connectionsCounter.remove(object);
+            releaseMetaObjects(object);
         }
     }
 }
@@ -268,6 +320,8 @@ void SignalHandler<Receiver>::clear()
     const SignalArgumentHash keep = m_signalArgumentTypes.take(&QObject::staticMetaObject);
     m_signalArgumentTypes.clear();
     m_signalArgumentTypes[&QObject::staticMetaObject] = keep;
+    m_objectMetaObjects.clear();
+    m_metaObjectUsers.clear();
 }
 
 template<class Receiver>
@@ -279,6 +333,7 @@ void SignalHandler<Receiver>::remove(const QObject *object)
     m_connectionsCounter.erase(it);
     for (const ConnectionPair &connection : connections)
         QObject::disconnect(connection.first);
+    releaseMetaObjects(object);
 }
 
 QT_END_NAMESPACE
